@@ -29,6 +29,9 @@ _DATE_FORMATS = (
     "%m/%d/%Y",
 )
 
+_WEIGHT_RE = re.compile(r"^(-?\d+(?:[.,]\d+)?)\s*(kg|g)?$", re.IGNORECASE)
+_NON_DIGIT_RE = re.compile(r"[^0-9]")
+
 
 def _validate_and_normalize_separators(num_str: str) -> str:
     """Convert an unsigned numeric string (only digits, '.', ',') into standard Decimal text."""
@@ -95,7 +98,8 @@ def parse_amount(value) -> Decimal | None:
             raise ValueError(f"Invalid numeric amount: {value!r}") from exc
         if not d.is_finite():
             raise ValueError(f"Non-finite amount: {value!r}")
-        if d.as_tuple().exponent < -2:
+        exp = d.as_tuple().exponent
+        if isinstance(exp, int) and exp < -2:
             raise ValueError(f"More than 2 decimal places: {value!r}")
         return d.quantize(Decimal("0.01"))
 
@@ -195,9 +199,43 @@ def parse_date(value) -> dt.date | None:
 
 def parse_weight(value) -> float | None:
     """T3. '1.5', '1,5', '2.25 kg', '1500g' -> kilograms rounded to 3 decimals. None if empty."""
-    raise NotImplementedError
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"Unsupported type for weight: {type(value).__name__}")
+
+    text = value.strip()
+    if not text:
+        return None
+
+    match = _WEIGHT_RE.match(text)
+    if not match:
+        raise ValueError(f"Invalid weight format: {value!r}")
+
+    num_str, unit = match.group(1), match.group(2)
+    kg = float(num_str.replace(",", "."))
+
+    if unit and unit.lower() == "g":
+        kg /= 1000.0
+
+    result = round(kg, 3)
+    return 0.0 if result == 0.0 else result
+
 
 
 def normalize_phone(value) -> str | None:
     """T3. Any Uzbek phone spelling -> '+998XXXXXXXXX', or None if it isn't a valid Uzbek number."""
+    if value is None or not isinstance(value, str):
+        return None
+
+    digits = _NON_DIGIT_RE.sub("", value)
+
+    if len(digits) == 12 and digits.startswith("998"):
+        return f"+{digits}"
+    if len(digits) == 9:
+        return f"+998{digits}"
+    if len(digits) == 10 and digits.startswith("8"):
+        return f"+998{digits[1:]}"
+
+    return None
     raise NotImplementedError
