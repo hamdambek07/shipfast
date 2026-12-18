@@ -1,0 +1,134 @@
+"""T1–T3: parsing helpers. Rules: TASKS.md and DATASET.md."""
+from __future__ import annotations
+
+import datetime as dt
+import re
+from decimal import Decimal, InvalidOperation
+
+_EMPTY_VALUES = {"", "-", "n/a", "na", "null", "none"}
+_CURRENCY_RE = re.compile(r"(?:so'm|som|uzs|usd|kzt)", re.IGNORECASE)
+_SPACE_RE = re.compile(r"[\s\u00a0\u202f\u2009]+")
+_THOUSANDS_RE = re.compile(r"^\d{1,3}(?:,\d{3})*$")
+
+
+def _validate_and_normalize_separators(num_str: str) -> str:
+    """Convert an unsigned numeric string (only digits, '.', ',') into standard Decimal text."""
+    has_dot = "." in num_str
+    has_comma = "," in num_str
+
+    if has_dot and has_comma:
+        # The separator that appears LAST is the decimal separator
+        if num_str.rfind(".") > num_str.rfind(","):
+            dec_sep, thou_sep = ".", ","
+        else:
+            dec_sep, thou_sep = ",", "."
+
+        parts = num_str.split(dec_sep)
+        if len(parts) != 2:
+            raise ValueError(f"Invalid decimal format: {num_str!r}")
+        int_part, frac_part = parts
+        if not frac_part.isdigit() or len(frac_part) > 2:
+            raise ValueError(f"Invalid decimal places: {num_str!r}")
+        if not _THOUSANDS_RE.match(int_part.replace(thou_sep, ",")):
+            raise ValueError(f"Invalid thousands grouping: {num_str!r}")
+        return f"{int_part.replace(thou_sep, '')}.{frac_part}"
+
+    if has_dot or has_comma:
+        sep = "." if has_dot else ","
+        count = num_str.count(sep)
+
+        if count == 1:
+            int_part, frac_part = num_str.split(sep)
+            if not int_part.isdigit() or not frac_part.isdigit():
+                raise ValueError(f"Invalid number: {num_str!r}")
+            # 1 or 2 digits after the separator -> decimal separator
+            if len(frac_part) in (1, 2):
+                return f"{int_part}.{frac_part}"
+            # Exactly 3 digits after the separator -> thousands separator
+            if len(frac_part) == 3:
+                if not _THOUSANDS_RE.match(num_str.replace(sep, ",")):
+                    raise ValueError(f"Invalid thousands grouping: {num_str!r}")
+                return num_str.replace(sep, "")
+            raise ValueError(f"Too many decimal places: {num_str!r}")
+
+        # Appears more than once -> thousands separator
+        if not _THOUSANDS_RE.match(num_str.replace(sep, ",")):
+            raise ValueError(f"Invalid thousands grouping: {num_str!r}")
+        return num_str.replace(sep, "")
+
+    if not num_str.isdigit():
+        raise ValueError(f"Invalid number: {num_str!r}")
+    return num_str
+
+
+def parse_amount(value) -> Decimal | None:
+    """T1. A money string (or int/Decimal) -> Decimal with exactly 2 decimals, None if empty, ValueError if invalid."""
+    if value is None:
+        return None
+
+    # Handle int and Decimal directly (exclude bool, which subclasses int in Python)
+    if isinstance(value, bool):
+        raise ValueError(f"Boolean is not a valid amount: {value!r}")
+    if isinstance(value, (int, Decimal)):
+        try:
+            d = Decimal(value)
+        except InvalidOperation as exc:
+            raise ValueError(f"Invalid numeric amount: {value!r}") from exc
+        if not d.is_finite():
+            raise ValueError(f"Non-finite amount: {value!r}")
+        if d.as_tuple().exponent < -2:
+            raise ValueError(f"More than 2 decimal places: {value!r}")
+        return d.quantize(Decimal("0.01"))
+
+    if not isinstance(value, str):
+        raise ValueError(f"Unsupported type for amount: {type(value).__name__}")
+
+    # Empty check
+    stripped = value.strip()
+    if stripped.lower() in _EMPTY_VALUES:
+        return None
+
+    # Remove whitespace (including non-breaking spaces), '$', and currency tokens
+    cleaned = _SPACE_RE.sub("", stripped)
+    cleaned = cleaned.replace("$", "")
+    cleaned = _CURRENCY_RE.sub("", cleaned)
+
+    if not cleaned:
+        raise ValueError(f"No digits found in amount: {value!r}")
+
+    # Optional leading minus sign
+    negative = False
+    if cleaned.startswith("-"):
+        negative = True
+        cleaned = cleaned[1:]
+
+    normalized = _validate_and_normalize_separators(cleaned)
+    try:
+        result = Decimal(normalized)
+    except InvalidOperation as exc:
+        raise ValueError(f"Could not convert to Decimal: {value!r}") from exc
+
+    if negative:
+        result = -result
+
+    return result.quantize(Decimal("0.01"))
+
+
+def parse_datetime(value) -> dt.datetime | None:
+    """T2. Any supported timestamp -> NAIVE datetime in Tashkent local time (UTC+5). None if empty."""
+    raise NotImplementedError
+
+
+def parse_date(value) -> dt.date | None:
+    """T2. YYYY-MM-DD, DD.MM.YYYY or MM/DD/YYYY -> date. None if empty."""
+    raise NotImplementedError
+
+
+def parse_weight(value) -> float | None:
+    """T3. '1.5', '1,5', '2.25 kg', '1500g' -> kilograms rounded to 3 decimals. None if empty."""
+    raise NotImplementedError
+
+
+def normalize_phone(value) -> str | None:
+    """T3. Any Uzbek phone spelling -> '+998XXXXXXXXX', or None if it isn't a valid Uzbek number."""
+    raise NotImplementedError
