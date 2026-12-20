@@ -1,7 +1,11 @@
 """T9: idempotent load into PostgreSQL."""
 from __future__ import annotations
 
-import psycopg  # noqa: F401
+import datetime as dt
+from decimal import Decimal
+
+import pandas as pd
+import psycopg
 
 DDL = """
 CREATE SCHEMA IF NOT EXISTS shipfast;
@@ -21,7 +25,80 @@ CREATE TABLE IF NOT EXISTS shipfast.shipments (
 );
 """
 
+UPSERT_SQL = """
+INSERT INTO shipfast.shipments (
+    shipment_id, customer_phone, carrier_code, origin_city, dest_city,
+    created_at, promised_date, weight_kg, cost, currency, status, updated_at
+) VALUES (
+    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+)
+ON CONFLICT (shipment_id) DO UPDATE SET
+    customer_phone = EXCLUDED.customer_phone,
+    carrier_code   = EXCLUDED.carrier_code,
+    origin_city    = EXCLUDED.origin_city,
+    dest_city      = EXCLUDED.dest_city,
+    created_at     = EXCLUDED.created_at,
+    promised_date  = EXCLUDED.promised_date,
+    weight_kg      = EXCLUDED.weight_kg,
+    cost           = EXCLUDED.cost,
+    currency       = EXCLUDED.currency,
+    status         = EXCLUDED.status,
+    updated_at     = EXCLUDED.updated_at
+WHERE EXCLUDED.updated_at > shipfast.shipments.updated_at
+"""
+
+
+def _is_missing(value) -> bool:
+    return value is None or bool(pd.isna(value))
+
+
+def _to_datetime(value) -> dt.datetime:
+    if isinstance(value, pd.Timestamp):
+        return value.to_pydatetime()
+    if isinstance(value, dt.datetime):
+        return value
+    raise ValueError(f"Expected datetime, got {type(value).__name__}: {value!r}")
+
+
+def _to_date(value) -> dt.date | None:
+    if _is_missing(value):
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.date()
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    raise ValueError(f"Expected date, got {type(value).__name__}: {value!r}")
+
 
 def load_shipments(clean, dsn: str) -> None:
     """T9. Create the table if needed and upsert `clean` (re-running must not duplicate; older data never wins)."""
-    raise NotImplementedError
+    rows = []
+    if not clean.empty:
+        for rec in clean.to_dict("records"):
+            phone = None if _is_missing(rec["customer_phone"]) else str(rec["customer_phone"])
+            cost = rec["cost"] if isinstance(rec["cost"], Decimal) else Decimal(str(rec["cost"]))
+            weight = Decimal(str(rec["weight_kg"]))
+            rows.append(
+                (
+                    str(rec["shipment_id"]),
+                    phone,
+                    str(rec["carrier_code"]),
+                    str(rec["origin_city"]),
+                    str(rec["dest_city"]),
+                    _to_datetime(rec["created_at"]),
+                    _to_date(rec["promised_date"]),
+                    weight,
+                    cost,
+                    str(rec["currency"]),
+                    str(rec["status"]),
+                    _to_datetime(rec["updated_at"]),
+                )
+            )
+
+    with psycopg.connect(dsn) as conn:
+        with conn.cursor() as cur:
+            cur.execute(DDL)
+            if rows:
+                cur.executemany(UPSERT_SQL, rows)
